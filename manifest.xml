@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
+  <Id>6f1c2a9e-4b7d-4c31-9a58-2d0e7b5c8f14</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>SheetMate</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="SheetMate"/>
+  <Description DefaultValue="Chat agent that checks and edits your sheet"/>
+  <IconUrl DefaultValue="https://localhost:3000/icon.png"/>
+  <HighResolutionIconUrl DefaultValue="https://localhost:3000/icon.png"/>
+  <SupportUrl DefaultValue="https://localhost:3000/"/>
+  <Hosts><Host Name="Workbook"/></Hosts>
+  <DefaultSettings><SourceLocation DefaultValue="https://localhost:3000/"/></DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+</OfficeApp>

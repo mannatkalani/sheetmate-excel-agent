@@ -1,0 +1,7 @@
+google-adk
+google-genai
+fastapi
+uvicorn
+python-dotenv
+pandas
+numpy

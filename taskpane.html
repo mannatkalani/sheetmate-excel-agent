@@ -1,0 +1,121 @@
+<!doctype html><html><head><meta charset="utf-8"><title>SheetMate</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+:root{color-scheme:dark;--a:#7ee8d4}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;gap:10px;padding:12px;background:#0b0c0e;color:#eceef0;font:13px -apple-system,sans-serif}
+.glass{background:linear-gradient(140deg,#ffffff17,#ffffff05 45%,#7ee8d412);backdrop-filter:blur(20px) saturate(150%);border:1px solid #ffffff1c;border-radius:16px;box-shadow:inset 0 1px #ffffff2b,0 8px 24px #0008}
+header{display:flex;align-items:center;gap:9px;padding:10px}
+h1{font-size:15px;margin:0;flex:1}
+select,button,input[type=text]{font:inherit;color:inherit;background:#ffffff0d;border:1px solid #ffffff1f;border-radius:10px;padding:7px 10px}
+button{cursor:pointer;transition:.25s}button:hover,:focus-visible{border-color:var(--a)}
+.go{background:var(--a);color:#06120f;font-weight:600}
+#orb{width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#fff,var(--a) 35%,#17635a 75%);animation:breathe 4s ease-in-out infinite}
+.busy #orb{animation:morph 1.1s ease-in-out infinite,spin 2s linear infinite;box-shadow:0 0 18px var(--a)}
+@keyframes breathe{50%{transform:scale(.9)}}
+@keyframes morph{33%{border-radius:38% 62% 55% 45%}66%{border-radius:60% 40% 40% 60%}}
+@keyframes spin{to{rotate:1turn}}
+#log{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.m{padding:9px 12px;white-space:pre-wrap;animation:in .35s ease}
+.user{align-self:flex-end;max-width:88%}
+@keyframes in{from{opacity:0;translate:0 8px}}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+#status{color:var(--a);min-height:16px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style></head><body>
+<header class="glass"><div id="orb"></div><h1>SheetMate</h1><select id="chats" aria-label="Chats"></select><button id="new">New</button></header>
+<div id="log"></div>
+<div id="status" role="status"></div>
+<div class="row"><button id="scan">Scan for errors</button><button id="undo">Undo edits</button></div>
+<div class="glass" style="padding:8px"><div class="row"><input type="text" id="msg" placeholder="Tell me what to do" style="flex:1"><button class="go" id="send">Send</button></div>
+<input type="file" id="file" accept="image/*,.pdf,.xlsx,.txt,.csv" multiple style="margin-top:6px;max-width:100%"></div>
+<script>
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let chats=[],cur,undoStack=[];
+try{chats=JSON.parse(localStorage.getItem("sm")||"[]")}catch{}
+const save=()=>{try{localStorage.setItem("sm",JSON.stringify(chats.slice(0,30)))}catch{}};
+function bubble(role,text){const d=document.createElement("div");d.className="m glass "+role;d.textContent=text;$("log").append(d);d.scrollIntoView();return d}
+function show(){$("chats").replaceChildren(...chats.map((c,i)=>new Option(c.title,i,false,c===cur)));$("log").replaceChildren();cur.messages.forEach(m=>bubble(m.role,m.text));if(!cur.messages.length)bubble("assistant","Open your sheet, then tell me what to do. Row 1 should be headings.")}
+function fresh(){cur={title:"New chat",messages:[]};chats.unshift(cur);show()}
+function say(role,text){cur.messages.push({role,text});save();bubble(role,text)}
+async function busy(label,fn){if(document.body.classList.contains("busy"))return;document.body.classList.add("busy");$("status").textContent=label;
+ try{await fn()}catch(e){bubble("assistant","Problem: "+e.message)}finally{document.body.classList.remove("busy");$("status").textContent=""}}
+async function post(url,body){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok){const t=await r.text();throw Error(t.slice(0,300))}return r.json()}
+const snapshot=()=>Excel.run(async x=>{const s=x.workbook.worksheets.getActiveWorksheet(),u=s.getUsedRange(true);s.load("name");u.load("values,text,rowIndex,columnIndex,rowCount");await x.sync();
+ if(u.rowCount>3000)throw Error("This version handles up to 3000 rows.");return{name:s.name,top:u.rowIndex,left:u.columnIndex,values:u.values,text:u.text}});
+const safe=v=>typeof v==="string"&&/^[=+@-]/.test(v)&&isNaN(v)?"'"+v:v;
+async function apply(sheet,changes){await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(sheet),done=[];undoStack.push({sheet,done});s.activate();
+ for(const[n,c]of changes.entries()){$("status").textContent=`Writing ${n+1} of ${changes.length}`;
+  if(c.create){const h=s.getRangeByIndexes(0,0,1,c.create.length);done.push({address:"A1:"+colName(c.create.length-1)+"1",formulas:[c.create.map(()=>"")]});
+   h.values=[c.create.map(safe)];h.format.font.bold=true;h.format.fill.color="#C6F6D5";h.select()}
+  else if(c.append){const u=s.getUsedRange(true);u.load("values,formulas,rowIndex,columnIndex,rowCount,columnCount");await x.sync();
+   const row=s.getRangeByIndexes(u.rowIndex+u.rowCount,u.columnIndex,1,u.columnCount),prev=row.getOffsetRange(-1,0);row.load("address,formulas");await x.sync();
+   done.push({address:row.address.split("!")[1],formulas:row.formulas});row.select();
+   if(u.rowCount>1)row.copyFrom(prev,"Formats");row.format.fill.color="#FFE066";await x.sync();
+   for(let j=0;j<u.columnCount;j++){const cell=row.getCell(0,j);
+    if(u.rowCount>1&&String(u.formulas[u.rowCount-1][j]).startsWith("="))cell.copyFrom(prev.getCell(0,j),"Formulas");
+    else if(u.values[0][j] in c.append)cell.values=[[safe(c.append[u.values[0][j]])]]}
+   await x.sync();await sleep(150);row.format.fill.color="#C6F6D5"}
+  else{const r=s.getRange(c.cell);r.load("values,formulas");await x.sync();
+   if(String(r.values[0][0])!==String(c.old))throw Error(c.cell+" changed since I read it. Ask me again.");
+   done.push({address:c.cell,formulas:r.formulas});r.select();r.format.fill.color="#FFE066";$("status").textContent="Working on "+c.cell;await x.sync();await sleep(600);r.values=[[safe(c.new)]];r.format.fill.color="#C6F6D5";if(marks[sheet])delete marks[sheet][c.cell];keep();r.format.font.color="#0F766E";r.format.font.bold=true}
+  await x.sync();await sleep(c.append?40:350)}})}
+const colName=n=>n<26?String.fromCharCode(65+n):colName(Math.floor(n/26)-1)+colName(n%26);
+function review(sheet,changes){const line=c=>c.create?"Headings: "+c.create.join(", "):c.append?"New row: "+Object.values(c.append).join(" | "):`${c.cell}: ${c.old} → ${c.new}`;
+ const d=bubble("assistant",`Proposed edits on ${sheet}:\n`+changes.slice(0,12).map(line).join("\n")+(changes.length>12?`\n…and ${changes.length-12} more`:""));
+ const row=document.createElement("div");row.className="row";
+ for(const[label,ok]of[["Approve",true],["Reject",false]]){const b=document.createElement("button");b.textContent=label;if(ok)b.className="go";
+  b.onclick=()=>busy("Writing",async()=>{row.remove();if(ok)await apply(sheet,changes);say("assistant",ok?"Done. The edits are in your sheet.":"Rejected. Nothing changed.")});row.append(b)}
+ d.append(row);d.scrollIntoView()}
+const read=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok({name:f.name,type:f.type||"text/plain",data:r.result.split(",")[1]});r.onerror=no;r.readAsDataURL(f)});
+$("send").onclick=()=>busy("Thinking",async()=>{const files=await Promise.all([...$("file").files].map(read)),message=$("msg").value.trim()||(files.length?"Add the entries from these files.":"");if(!message)return;
+ const sheet=await snapshot(),history=cur.messages.slice(-10);if(cur.title==="New chat"){cur.title=message.slice(0,24);$("chats").selectedOptions[0].text=cur.title}
+ say("user",message);$("msg").value="";const out=await post("/ask",{message,sheet,history,files});$("file").value="";say("assistant",out.reply);if(out.changes.length)review(sheet.name,out.changes)});
+$("msg").onkeydown=e=>{if(e.key==="Enter")$("send").click()};
+$("scan").onclick=()=>busy("Scanning",async()=>{const sheet=await snapshot(),found=await post("/audit",sheet);
+ await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(sheet.name);
+  for(const[n,f]of found.slice(0,40).entries()){$("status").textContent=`${f.cell}: ${f.problem}`;s.getRange(f.cell).select();await x.sync();await sleep(n<15?250:50)}});
+ say("assistant",found.length?`${found.length} issues:\n`+found.slice(0,40).map(f=>`${f.cell}: ${f.problem}`).join("\n"):"No issues found by my rule checks.")});
+$("undo").onclick=()=>busy("Undoing",async()=>{const last=undoStack.pop();if(!last){bubble("assistant","Nothing to undo.");return}
+ await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(last.sheet);for(const c of last.done.reverse()){const r=s.getRange(c.address);r.formulas=c.formulas;r.format.font.color="#000000";r.format.font.bold=false;r.format.fill.clear();r.select();await x.sync();await sleep(250)}});say("assistant","Undone.")});
+$("new").onclick=fresh;$("chats").onchange=e=>{cur=chats[e.target.value];show()};
+Office.onReady(()=>{if(chats.length){cur=chats[0];show()}else fresh()});
+let marks={},autoOn=true,timer,last=-1;
+try{marks=JSON.parse(localStorage.getItem("smMarks")||"{}")}catch{}
+const keep=()=>{try{localStorage.setItem("smMarks",JSON.stringify(marks))}catch{}};
+const unpaint=(r,colour)=>{if(!colour||colour==="#FFFFFF")r.format.fill.clear();else r.format.fill.color=colour};
+async function check(){const sheet=await snapshot(),found=await post("/audit",sheet);
+ await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(sheet.name),m=marks[sheet.name]||(marks[sheet.name]={}),bad=new Set(found.map(f=>f.cell));
+  for(const a in m)if(!bad.has(a)){unpaint(s.getRange(a),m[a]);delete m[a]}
+  const add=[...bad].filter(a=>!(a in m)).slice(0,300).map(a=>{const r=s.getRange(a);r.load("format/fill/color");return[a,r]});
+  await x.sync();for(const[a,r]of add){m[a]=r.format.fill.color;r.format.fill.color="#FFC9C9"}await x.sync()});
+ keep();if(found.length!==last){last=found.length;say("assistant",found.length?`I see ${found.length} possible errors, marked in red:\n`+found.slice(0,15).map(f=>`${f.cell}: ${f.problem}`).join("\n"):"No errors found by my rules.")}
+ return{sheet,found}}
+function later(){clearTimeout(timer);timer=setTimeout(()=>{if(!autoOn)return;if(document.body.classList.contains("busy"))return later();busy("Checking",check)},1500)}
+$("scan").onclick=()=>busy("Scanning",async()=>{autoOn=true;last=-1;const{sheet,found}=await check();
+ await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(sheet.name);
+  for(const f of found.slice(0,15)){$("status").textContent=`Looking at ${f.cell}: ${f.problem}`;const r=s.getRange(f.cell);r.select();r.format.fill.color="#FFE066";await x.sync();await sleep(500);r.format.fill.color="#FFC9C9";await x.sync()}})});
+const wipe=document.createElement("button");wipe.textContent="Clear marks";$("undo").after(wipe);
+wipe.onclick=()=>busy("Clearing",async()=>{autoOn=false;await Excel.run(async x=>{for(const name in marks){const s=x.workbook.worksheets.getItem(name);for(const a in marks[name])unpaint(s.getRange(a),marks[name][a])}await x.sync()});marks={};last=-1;keep()});
+Office.onReady(async()=>{if(!window.Excel)return;await Excel.run(async x=>{x.workbook.worksheets.onChanged.add(async()=>later());x.workbook.worksheets.onActivated.add(async()=>{last=-1;later()});await x.sync()});later()});
+</script>
+<style>
+:root{--a:#d9c394}
+body{background:radial-gradient(120% 60% at 50% -10%,#23211d,#09090a 60%);font:13px/1.5 -apple-system,"SF Pro Text",sans-serif;letter-spacing:.01em}
+.glass{background:linear-gradient(160deg,#ffffff12,#ffffff04);border:1px solid #d9c39426;border-radius:18px;box-shadow:inset 0 1px #ffffff1f,0 12px 32px #000a}
+h1{font:500 18px "New York",Georgia,serif;letter-spacing:.04em}
+#orb{background:radial-gradient(circle at 30% 25%,#fffaf0,#d9c394 40%,#5c4a26 80%)}
+button,select,input[type=text]{border-radius:999px;padding:8px 14px}
+.go{background:linear-gradient(135deg,#f0dfb4,#c6a96d);color:#17130a;border:0}
+.user{background:#d9c3941f}
+#file{color:#a9a49a}#file::file-selector-button{font:inherit;color:#eceef0;background:#ffffff0d;border:1px solid #d9c39440;border-radius:999px;padding:6px 12px;margin-right:8px}
+</style>
+<script>
+const fixer=document.createElement("button");fixer.textContent="Fix errors";fixer.className="go";$("scan").before(fixer);
+fixer.onclick=()=>busy("Finding fixes",async()=>{const sheet=await snapshot(),found=await post("/audit",sheet),changes=[],rest=[];
+ for(const f of found){const[,col,row]=f.cell.match(/([A-Z]+)(\d+)/);let j=0;for(const ch of col)j=j*26+ch.charCodeAt(0)-64;
+  const old=sheet.values[row-1-sheet.top][j-1-sheet.left],m=f.problem.match(/^Did you mean (.*)\?$/);
+  if(!changes.some(c=>c.cell===f.cell)&&(m||f.problem==="Extra spaces"))changes.push({cell:f.cell,old,new:m?m[1]:String(old).trim()});else rest.push(`${f.cell}: ${f.problem}`)}
+ if(changes.length)review(sheet.name,changes);if(rest.length)say("assistant",`${rest.length} need your value or decision:\n`+rest.slice(0,15).join("\n")+"\nTell me like: set D8 to 34")});
+</script>
+</body></html>
