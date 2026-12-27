@@ -27,7 +27,7 @@ button{cursor:pointer;transition:.25s}button:hover,:focus-visible{border-color:v
 <div id="log"></div>
 <div id="status" role="status"></div>
 <div class="row"><button id="scan">Scan for errors</button><button id="undo">Undo edits</button></div>
-<div class="glass" style="padding:8px"><div class="row"><input type="text" id="msg" placeholder="Tell me what to do" style="flex:1"><button class="go" id="send">Send</button></div>
+<div class="glass" style="padding:8px"><div class="row"><textarea id="msg" rows="2" placeholder="Tell me what to do, or paste data" style="flex:1;resize:vertical;font:inherit;color:inherit;background:#ffffff0d;border:1px solid #ffffff1f;border-radius:14px;padding:8px 12px"></textarea><button class="go" id="send">Send</button></div>
 <input type="file" id="file" accept="image/*,.pdf,.xlsx,.txt,.csv" multiple style="margin-top:6px;max-width:100%"></div>
 <script>
 const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -41,13 +41,14 @@ function say(role,text){cur.messages.push({role,text});save();bubble(role,text)}
 async function busy(label,fn){if(document.body.classList.contains("busy"))return;document.body.classList.add("busy");$("status").textContent=label;
  try{await fn()}catch(e){bubble("assistant","Problem: "+e.message)}finally{document.body.classList.remove("busy");$("status").textContent=""}}
 async function post(url,body){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok){const t=await r.text();throw Error(t.slice(0,300))}return r.json()}
-const snapshot=()=>Excel.run(async x=>{const s=x.workbook.worksheets.getActiveWorksheet(),u=s.getUsedRange(true);s.load("name");u.load("values,text,rowIndex,columnIndex,rowCount");await x.sync();
+let snapshot=()=>Excel.run(async x=>{const s=x.workbook.worksheets.getActiveWorksheet(),u=s.getUsedRange(true);s.load("name");u.load("values,text,rowIndex,columnIndex,rowCount");await x.sync();
  if(u.rowCount>3000)throw Error("This version handles up to 3000 rows.");return{name:s.name,top:u.rowIndex,left:u.columnIndex,values:u.values,text:u.text}});
 const safe=v=>typeof v==="string"&&/^[=+@-]/.test(v)&&isNaN(v)?"'"+v:v;
 async function apply(sheet,changes){await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(sheet),done=[];undoStack.push({sheet,done});s.activate();
  for(const[n,c]of changes.entries()){$("status").textContent=`Writing ${n+1} of ${changes.length}`;
   if(c.create){const h=s.getRangeByIndexes(0,0,1,c.create.length);done.push({address:"A1:"+colName(c.create.length-1)+"1",formulas:[c.create.map(()=>"")]});
    h.values=[c.create.map(safe)];h.format.font.bold=true;h.format.fill.color="#C6F6D5";h.select()}
+  else if(c.append&&await ledger(x,s,c,done)){}
   else if(c.append){const u=s.getUsedRange(true);u.load("values,formulas,rowIndex,columnIndex,rowCount,columnCount");await x.sync();
    const row=s.getRangeByIndexes(u.rowIndex+u.rowCount,u.columnIndex,1,u.columnCount),prev=row.getOffsetRange(-1,0);row.load("address,formulas");await x.sync();
    done.push({address:row.address.split("!")[1],formulas:row.formulas});row.select();
@@ -67,17 +68,40 @@ function review(sheet,changes){const line=c=>c.create?"Headings: "+c.create.join
  for(const[label,ok]of[["Approve",true],["Reject",false]]){const b=document.createElement("button");b.textContent=label;if(ok)b.className="go";
   b.onclick=()=>busy("Writing",async()=>{row.remove();if(ok)await apply(sheet,changes);say("assistant",ok?"Done. The edits are in your sheet.":"Rejected. Nothing changed.")});row.append(b)}
  d.append(row);d.scrollIntoView()}
+async function ledger(x,s,c,done){const u=s.getUsedRange(true);u.load("values,text,formulas,rowIndex,columnIndex,columnCount");await x.sync();
+ const total=r=>r.some(v=>String(v).trim().toUpperCase()==="TOTAL");if(!u.values.some(total))return false;
+ const h=c.head-1-u.rowIndex,names=[];u.values[h].forEach(v=>names.push(names.includes(String(v))?v+" 2":String(v)));
+ const dk=names.findIndex(n=>n.trim().toUpperCase()==="DATE"),iso=String(c.append[names[dk]]||""),m=iso.match(/^(\d{4})-(\d\d)-(\d\d)$/);
+ if(!m)throw Error("This ledger needs a date for every entry. Tell me the date.");
+ const same=t=>{const p=String(t).match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})$/);return p&&+p[1]==+m[3]&&+p[2]==+m[2]&&+p[3]%100==+m[1]%100};
+ let end=-1;for(let i=h+1;i<u.text.length;i++)if(total(u.values[i])&&u.text[i].some(same)){end=i;break}
+ if(end<0)throw Error(`There is no TOTAL row for ${m[3]}/${m[2]}/${m[1]} yet. Add that day's TOTAL row first.`);
+ let start=end;while(start-1>h&&!total(u.values[start-1]))start--;
+ const second=names.findIndex(n=>n.endsWith(" 2")),cut=second<0?names.length:second;
+ const keys=Object.keys(c.append).map(k=>names.indexOf(k)).filter(j=>j>=0&&j!==dk);
+ const sides=[[0,cut],[cut,names.length]].filter(([a,b])=>keys.some(j=>j>=a&&j<b));
+ let at=-1;for(let i=start;i<end;i++)if(sides.every(([a,b])=>u.values[i].slice(a,b).every((v,k)=>a+k===dk||v===""||v===0))){at=i;break}
+ const sheetRow=i=>u.rowIndex+i+1;
+ if(at<0){at=end;const n=sheetRow(end),address=`${n}:${n}`;s.getRange(address).insert("Down");done.push({insert:address});
+  s.getRange(address).copyFrom(`${n-1}:${n-1}`,"Formats");await x.sync();
+  const t=s.getRangeByIndexes(n,u.columnIndex,1,u.columnCount);t.load("formulas");await x.sync();
+  t.formulas[0].forEach((f,j)=>{const col=colName(u.columnIndex+j),next=String(f).replace(new RegExp(`(:\\$?${col}\\$?)${n-1}(?!\\d)`,"i"),`$1${n}`);
+   if(next!==f){done.push({address:col+(n+1),formulas:[[f]]});t.getCell(0,j).formulas=[[next]]}})}
+ for(const[k,v]of Object.entries(c.append)){const j=names.indexOf(k);if(j<0||(j===dk&&u.values[at]&&at!==end&&u.values[at][j]!==""))continue;
+  const cell=s.getCell(sheetRow(at)-1,u.columnIndex+j);done.push({address:colName(u.columnIndex+j)+sheetRow(at),formulas:[[""]]});
+  cell.select();cell.format.fill.color="#FFE066";await x.sync();await sleep(120);cell.values=[[safe(v)]];cell.format.fill.color="#C6F6D5"}
+ await x.sync();return true}
 const read=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok({name:f.name,type:f.type||"text/plain",data:r.result.split(",")[1]});r.onerror=no;r.readAsDataURL(f)});
 $("send").onclick=()=>busy("Thinking",async()=>{const files=await Promise.all([...$("file").files].map(read)),message=$("msg").value.trim()||(files.length?"Add the entries from these files.":"");if(!message)return;
  const sheet=await snapshot(),history=cur.messages.slice(-10);if(cur.title==="New chat"){cur.title=message.slice(0,24);$("chats").selectedOptions[0].text=cur.title}
  say("user",message);$("msg").value="";const out=await post("/ask",{message,sheet,history,files});$("file").value="";say("assistant",out.reply);if(out.changes.length)review(sheet.name,out.changes)});
-$("msg").onkeydown=e=>{if(e.key==="Enter")$("send").click()};
+$("msg").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("send").click()}};
 $("scan").onclick=()=>busy("Scanning",async()=>{const sheet=await snapshot(),found=await post("/audit",sheet);
  await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(sheet.name);
   for(const[n,f]of found.slice(0,40).entries()){$("status").textContent=`${f.cell}: ${f.problem}`;s.getRange(f.cell).select();await x.sync();await sleep(n<15?250:50)}});
  say("assistant",found.length?`${found.length} issues:\n`+found.slice(0,40).map(f=>`${f.cell}: ${f.problem}`).join("\n"):"No issues found by my rule checks.")});
 $("undo").onclick=()=>busy("Undoing",async()=>{const last=undoStack.pop();if(!last){bubble("assistant","Nothing to undo.");return}
- await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(last.sheet);for(const c of last.done.reverse()){const r=s.getRange(c.address);r.formulas=c.formulas;r.format.font.color="#000000";r.format.font.bold=false;r.format.fill.clear();r.select();await x.sync();await sleep(250)}});say("assistant","Undone.")});
+ await Excel.run(async x=>{const s=x.workbook.worksheets.getItem(last.sheet);for(const c of last.done.reverse()){if(c.insert){s.getRange(c.insert).delete("Up");await x.sync();continue}const r=s.getRange(c.address);r.formulas=c.formulas;r.format.font.color="#000000";r.format.font.bold=false;r.format.fill.clear();r.select();await x.sync();await sleep(250)}});say("assistant","Undone.")});
 $("new").onclick=fresh;$("chats").onchange=e=>{cur=chats[e.target.value];show()};
 Office.onReady(()=>{if(chats.length){cur=chats[0];show()}else fresh()});
 let marks={},autoOn=true,timer,last=-1;
@@ -117,5 +141,112 @@ fixer.onclick=()=>busy("Finding fixes",async()=>{const sheet=await snapshot(),fo
   const old=sheet.values[row-1-sheet.top][j-1-sheet.left],m=f.problem.match(/^Did you mean (.*)\?$/);
   if(!changes.some(c=>c.cell===f.cell)&&(m||f.problem==="Extra spaces"))changes.push({cell:f.cell,old,new:m?m[1]:String(old).trim()});else rest.push(`${f.cell}: ${f.problem}`)}
  if(changes.length)review(sheet.name,changes);if(rest.length)say("assistant",`${rest.length} need your value or decision:\n`+rest.slice(0,15).join("\n")+"\nTell me like: set D8 to 34")});
+</script>
+<script>
+const HEADS=["PAYMENT METHOD","PAYMENT NAME","PAYMENT DONE FOR","AMOUNT","HEAD","DETAILS","DATE","HEAD","MODE","AMOUNT","RECEIVED"];
+function buildLedger(values){
+ const h=values.findIndex(r=>r.some(v=>/date/i.test(v))&&r.some(v=>/amount/i.test(v)));
+ if(h<0)throw Error("I need a heading row with at least Date and Amount.");
+ const names=values[h].map(v=>String(v).toLowerCase().replace(/[^a-z]/g,""));
+ const col=(...a)=>{for(const k of a){const i=names.indexOf(k);if(i>=0)return i}return -1};
+ const at={date:col("date"),amount:col("amount","amountinr"),method:col("paymentmethod","method","bank","account","mode"),name:col("paymentname","name","payee","paidto","party"),
+  purpose:col("paymentdonefor","purpose","description","for","particulars"),head:col("head","category"),details:col("details","remarks","note","notes"),type:col("type"),received:col("received","receivedfrom")};
+ if(at.date<0||at.amount<0)throw Error("Name the columns exactly Date and Amount.");
+ const days=new Map(),bad=[],methods=new Set(),heads=new Set();let count=0;
+ values.slice(h+1).forEach((r,i)=>{
+  if(r.every(v=>v===""))return;
+  const get=k=>at[k]<0?"":r[at[k]];let d=get("date");
+  if(typeof d!=="number"){const t=String(d).trim();let m=t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/),p=m&&[+m[3],+m[2],+m[1]];
+   if(!m){m=t.match(/^(\d{4})-(\d\d)-(\d\d)$/);p=m&&[+m[1],+m[2],+m[3]]}
+   const u=p&&new Date(Date.UTC(p[0],p[1]-1,p[2]));d=u&&u.getUTCDate()===p[2]&&u.getUTCMonth()===p[1]-1?u.getTime()/864e5+25569:NaN}
+  const raw=String(get("amount")).replace(/[,₹\s]/g,""),amount=raw===""?NaN:Number(raw);
+  if(!(d>0)||!isFinite(amount)){bad.push(h+i+2);return}
+  const receipt=/receipt|received|income|credit/i.test(get("type"))||String(get("received")).trim()!=="";
+  if(!days.has(d))days.set(d,[[],[]]);count++;
+  if(receipt)days.get(d)[1].push([get("head"),get("method"),amount,get("received")||get("name")||get("purpose")]);
+  else{days.get(d)[0].push([get("method"),get("name"),get("purpose"),amount,get("head"),get("details")]);if(get("method"))methods.add(get("method"));if(get("head"))heads.add(get("head"))}});
+ if(bad.length)throw Error("Fix the date or amount in rows "+bad.slice(0,15).join(", ")+" first. Nothing was created.");
+ if(!count)throw Error("No entries found under the headings.");
+ const blank=()=>Array(11).fill(""),out=[...Array(6)].map(blank),totals=[],m=[...methods].slice(0,6),hd=[...heads].slice(0,5);
+ m.forEach((v,i)=>out[i][0]=v);hd.forEach((v,i)=>out[i+1][4]=v);out.push([...HEADS]);
+ for(const d of [...days.keys()].sort((a,b)=>a-b)){const[pay,rec]=days.get(d),start=out.length+1;
+  for(let i=0;i<Math.max(pay.length,rec.length);i++){const r=blank();if(pay[i])r.splice(0,6,...pay[i]);r[6]=d;r.splice(7,4,...(rec[i]||["","",0,""]));out.push(r)}
+  const end=out.length,t=blank();t[0]=d;t[2]="TOTAL";t[3]=`=SUM(D${start}:D${end})`;t[6]=d;t[9]=`=SUM(J${start}:J${end})`;out.push(t);totals.push(end+1)}
+ return{out,totals,count,days:days.size}}
+async function makeLedger(){const snap=await snapshot(),L=buildLedger(snap.values);
+ const d=bubble("assistant",`I can turn ${L.count} entries over ${L.days} days into your ledger layout on a new tab. "${snap.name}" stays as it is.`),row=document.createElement("div");row.className="row";
+ for(const[label,ok]of[["Create ledger",true],["Cancel",false]]){const b=document.createElement("button");b.textContent=label;if(ok)b.className="go";
+  b.onclick=()=>busy("Building ledger",async()=>{row.remove();if(!ok)return;await Excel.run(async x=>{const all=x.workbook.worksheets;all.load("items/name");await x.sync();
+    let name="Ledger",n=2;while(all.items.some(s=>s.name===name))name="Ledger "+n++;
+    const s=all.add(name),g=s.getRange(`A1:K${L.out.length}`);s.activate();
+    g.formulas=L.out.map((r,i)=>r.map((v,j)=>i>=7&&L.totals.includes(i+1)&&(j===3||j===9)?v:safe(v)));
+    s.getRange(`G8:G${L.out.length}`).numberFormat=[["dd/mm/yyyy"]];
+    const head=s.getRange("A7:K7");head.format.font.bold=true;head.format.fill.color="#D9E1F2";
+    for(const t of L.totals){const r=s.getRange(`A${t}:K${t}`);r.format.fill.color="#FFFF00";r.format.font.bold=true;s.getRange("A"+t).numberFormat=[["dd/mm/yyyy"]];r.select();await x.sync();await sleep(150)}
+    g.format.autofitColumns();s.freezePanes.freezeRows(7);s.getRange("A8").select();await x.sync()});
+   say("assistant","Ledger created. Check the totals against your original.")});row.append(b)}
+ d.append(row);d.scrollIntoView()}
+const lb=document.createElement("button");lb.textContent="Make ledger";$("scan").before(lb);lb.onclick=()=>busy("Reading your list",makeLedger);
+const sendNow=$("send").onclick;$("send").onclick=()=>{const t=$("msg").value;if(!$("file").files.length&&/(convert|make|create|turn|format).*(ledger|layout|image|photo)/i.test(t)){$("msg").value="";say("user",t);busy("Reading your list",makeLedger)}else sendNow()};
+</script>
+<script>
+const rawSnap=snapshot;
+const snap2=()=>Promise.race([rawSnap(),new Promise((_,no)=>setTimeout(()=>no(Error("Excel isn't responding. If you're typing in a cell, press Esc, then try again.")),12000))]);
+snapshot=snap2;
+const oldApply=apply;
+apply=async function(sheet,changes){const ops=changes.filter(c=>c.op);if(!ops.length)return oldApply(sheet,changes);
+ await Excel.run(async x=>{const book=x.workbook,made=[];let s=book.worksheets.getItem(sheet);
+  const before=s.getUsedRange();before.load("address,formulas");await x.sync();
+  undoStack.push({sheet,address:before.address.split("!")[1],formulas:before.formulas,made,done:[]});
+  const used=async()=>{const u=s.getUsedRange(true);u.load("values,rowIndex,columnIndex,rowCount,columnCount");await x.sync();return u};
+  const find=(u,n)=>{const i=u.values[0].findIndex(h=>String(h).toLowerCase()===String(n).toLowerCase());if(i<0)throw Error("No column called "+n);return i};
+  for(const[n,a]of ops.entries()){$("status").textContent=`Step ${n+1} of ${ops.length}: ${a.op}`;
+   if(a.op==="sheet"){const all=book.worksheets;all.load("items/name");await x.sync();let name=a.name.slice(0,28),k=2;while(all.items.some(w=>w.name===name))name=a.name.slice(0,26)+" "+k++;s=all.add(name);made.push(name);s.activate()}
+   else if(a.op==="write"){const w=Math.max(...a.rows.map(r=>r.length));const g=s.getRange(a.start).getResizedRange(a.rows.length-1,w-1);g.formulas=a.rows.map(r=>[...Array(w)].map((_,j)=>r[j]??""));g.select();g.format.autofitColumns()}
+   else if(a.op==="column"){const u=await used(),g=s.getRangeByIndexes(u.rowIndex,u.columnIndex+u.columnCount,u.rowCount,1);
+    g.formulas=u.values.map((_,i)=>[i===0?a.header:a.formula?a.formula.replaceAll("{row}",u.rowIndex+i+1):a.values?.[i-1]??""]);g.getCell(0,0).format.font.bold=true;g.select();g.format.autofitColumns()}
+   else if(a.op==="format"){const g=s.getRange(a.range);if(a.bold!==undefined)g.format.font.bold=a.bold;if(a.fill)g.format.fill.color=a.fill;if(a.color)g.format.font.color=a.color;if(a.number_format){g.load("rowCount,columnCount");await x.sync();g.numberFormat=Array(g.rowCount).fill(Array(g.columnCount).fill(a.number_format))}g.select()}
+   else if(a.op==="sort"){const u=await used();u.sort.apply([{key:find(u,a.column),ascending:a.ascending!==false}],false,true)}
+   else if(a.op==="filter"){const u=await used();s.autoFilter.apply(u,find(u,a.column),{filterOn:"Values",values:a.values.map(String)})}
+   else if(a.op==="chart"){const c=s.charts.add(a.type||"ColumnClustered",s.getRange(a.range),"Auto");c.title.text=a.title||""}
+   else if(a.op==="delete_rows"){for(const r of[...a.rows].sort((p,q)=>q-p))s.getRange(`${r}:${r}`).delete("Up")}
+   await x.sync();await sleep(400)}});
+ const rest=changes.filter(c=>!c.op);if(rest.length)await oldApply(sheet,rest)};
+const oldReview=review;
+review=function(sheet,changes){if(!changes.some(c=>c.op))return oldReview(sheet,changes);
+ const text=c=>!c.op?JSON.stringify(c.append||{[c.cell]:c.new}):c.op==="write"?`Write ${c.rows.length} rows at ${c.start}: ${c.rows.slice(0,3).map(r=>r.join(" | ")).join(" / ")}`:c.op==="column"?`Add column ${c.header} ${c.formula||""}`:c.op==="delete_rows"?`DELETE rows ${c.rows.join(", ")}`:`${c.op} ${c.name||c.column||c.range||""}`;
+ const d=bubble("assistant",`Plan for ${sheet}:\n`+changes.map(text).join("\n")),row=document.createElement("div");row.className="row";
+ for(const[label,ok]of[["Approve",true],["Reject",false]]){const b=document.createElement("button");b.textContent=label;if(ok)b.className="go";b.onclick=()=>busy("Working",async()=>{row.remove();if(ok)await apply(sheet,changes);say("assistant",ok?"Done.":"Rejected. Nothing changed.")});row.append(b)}d.append(row)};
+const oldUndo=$("undo").onclick;
+$("undo").onclick=()=>{const l=undoStack.at(-1);if(!l?.formulas)return oldUndo();busy("Undoing",async()=>{undoStack.pop();await Excel.run(async x=>{for(const n of l.made)x.workbook.worksheets.getItem(n).delete();const s=x.workbook.worksheets.getItem(l.sheet);s.getUsedRange().clear("Contents");s.getRange(l.address).formulas=l.formulas;await x.sync()});say("assistant","Undone. Formatting and charts on this tab may remain.")})};
+function parseTable(t){const lines=t.replace(/\r/g,"").split("\n").filter(l=>l.trim());if(lines.length<2||!lines[0].includes("\t"))return null;const rows=lines.map(l=>l.split("\t").map(v=>v.trim()));const w=rows[0].length;return rows.map(r=>[...Array(w)].map((_,i)=>r[i]??""))}
+const oldSend=$("send").onclick;
+$("send").onclick=()=>{const t=$("msg").value,rows=parseTable(t);if(!rows||$("file").files.length)return oldSend();
+ busy("Reading your data",async()=>{const sh=await snapshot();$("msg").value="";say("user",`Pasted ${rows.length-1} rows`);
+  if(sh.values.every(r=>r.every(v=>v==="")))return review(sh.name,[{op:"write",start:"A1",rows:rows.map(r=>r.map(safe))},{op:"format",range:"A1:"+colName(rows[0].length-1)+"1",bold:true,fill:"#D9E1F2"}]);
+  const out=await post("/ask",{message:"Add these records",sheet:sh,files:[{name:"pasted.txt",type:"text/plain",data:btoa(unescape(encodeURIComponent(t)))}]});say("assistant",out.reply);if(out.changes.length)review(sh.name,out.changes)})};
+const oldBubble=bubble;
+bubble=function(role,text){const d=oldBubble(role,text);if(role!=="assistant")return d;const parts=String(text).split(/\b([A-K]{1}[1-9]\d{0,3})\b/);if(parts.length<2)return d;
+ d.textContent="";parts.forEach((p,i)=>{if(i%2===0)return d.append(p);const a=document.createElement("a");a.textContent=p;a.href="#";a.style.color="var(--a)";a.onclick=e=>{e.preventDefault();Excel.run(async x=>{x.workbook.worksheets.getActiveWorksheet().getRange(p).select();await x.sync()})};d.append(a)});return d};
+</script>
+<script>
+function localPlan(t,sh){const rows=sh.values,h=rows[0].map(String),low=h.map(v=>v.toLowerCase()),total=rows.some(r=>r.includes("TOTAL"));
+ const find=n=>low.indexOf(n.trim().toLowerCase()),amt=low.findIndex(v=>v.includes("amount")),L=i=>colName(sh.left+i),first=sh.top+2,last=sh.top+rows.length;let m;
+ if(total||rows.length<2)return;
+ if((m=t.match(/^add (?:an? )?(\d+(?:\.\d+)?) ?% ?(\w+)(?: column)?$/i))&&amt>=0)return[{op:"column",header:`${m[2].toUpperCase()} ${m[1]}%`,formula:`=ROUND(${L(amt)}{row}*${m[1]}/100,2)`}];
+ if((m=t.match(/^(?:make |give )?(?:a )?(?:summary|totals?) by ([\w ]+)$/i))&&amt>=0&&find(m[1])>=0){const k=find(m[1]),keys=[...new Set(rows.slice(1).map(r=>r[k]).filter(v=>v!==""))],src=`'${sh.name.replace(/'/g,"''")}'!`,rng=i=>`${src}$${L(i)}$${first}:$${L(i)}$${last}`;
+  return[{op:"sheet",name:"Summary"},{op:"write",start:"A1",rows:[[h[k],"Total"],...keys.map((v,i)=>[safe(v),`=SUMIF(${rng(k)},A${i+2},${rng(amt)})`])]},{op:"format",range:"A1:B1",bold:true,fill:"#D9E1F2"}]}
+ if(/^(chart|graph)( it| this)?$/i.test(t)&&h.length===2)return[{op:"chart",type:"ColumnClustered",range:`A1:B${rows.length}`,title:h[0]+" totals"}];
+ if((m=t.match(/^sort by ([\w ]+?)( desc| descending| high to low)?$/i))&&find(m[1])>=0)return[{op:"sort",column:h[find(m[1])],ascending:!m[2]}]}
+const aiSend=$("send").onclick;
+$("send").onclick=async()=>{const t=$("msg").value.trim();if(!t||t.includes("\n")||$("file").files.length||!/^(add .*%|(make |give )?(a )?(summary|totals?) by|chart|graph|sort by)/i.test(t))return aiSend();
+ let plan,sh;try{sh=await snapshot();plan=localPlan(t,sh)}catch{}if(!plan)return aiSend();$("msg").value="";say("user",t);review(sh.name,plan)};
+</script>
+<script>
+const planReview=review;
+review=function(sheet,changes){planReview(sheet,changes);const w=changes.find(c=>c.op==="write");if(!w)return;
+ const box=document.createElement("div"),tb=document.createElement("table");box.style.cssText="overflow:auto;max-height:260px;margin-top:8px";tb.style.cssText="border-collapse:collapse;font-size:11px;white-space:nowrap";
+ w.rows.slice(0,100).forEach((r,i)=>{const tr=document.createElement("tr");r.forEach(v=>{const td=document.createElement(i?"td":"th");td.textContent=v;td.style.cssText="border:1px solid #ffffff22;padding:3px 7px;text-align:left";tr.append(td)});tb.append(tr)});
+ box.append(tb);$("log").lastChild.append(box);box.scrollIntoView()};
 </script>
 </body></html>
