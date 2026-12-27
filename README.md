@@ -63,3 +63,9 @@ Keep headings in row 1, then try:
 - Extracted data can be wrong. Check it before approving.
 - Sheet contents and attached files are sent to Google's API. Do not use sensitive data.
 - Error marks are real cell fills. Use **Clear marks** before sharing a workbook.
+
+## Raw data to table
+
+- Paste unstructured records into the chat on a blank tab. SheetMate chooses the columns and shows a preview before writing.
+- **Make ledger** turns a simple list into a daily ledger with totals, on a new tab.
+- Short commands can add columns, format, sort, filter and chart.
